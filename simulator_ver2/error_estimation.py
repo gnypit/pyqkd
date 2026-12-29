@@ -63,50 +63,43 @@ def naive_error(alice_key, bob_key, publication_probability):
 def refined_average_error(rect_prob, rect_pub_prob, diag_pub_prob,
                           alice_bits, bob_bits, basis):
     """In the refined error analysis for simplicity we DO NOT divide raw keys into two separate strings (by the basis).
-    Instead, we create two empty strings - alice_key & bob_key - into which we shall rewrite bits unused for error
-    estimation. As for the others, chosen with probability rect_pub_prob & diag_pub_prob, respectively, we count them
-    as 'published' and additionally count an error, if they differ from each other. Those counter are:
-    rect_pub_counter & diag_pub_counter, rect_error & diag_error. The last two will be divided at the end by the
-    first two, respectively, to obtain estimations as ratios.
+    Instead, we create two lists - alice_key & bob_key - containing the bits unused for error estimation in their
+    original order. As for the others, chosen with probability rect_pub_prob & diag_pub_prob, respectively, we count
+    them as 'published' and additionally count an error if they differ from each other, then combine per-basis error
+    rates into the biased-basis average error estimator (Lo, Chau, Ardehali, 2004).
     """
-    alice_key = []
-    bob_key = []
-    length = len(basis)
+    alice_arr = np.asarray(alice_bits)
+    bob_arr = np.asarray(bob_bits)
+    basis_arr = np.asarray(basis)
+    length = len(basis_arr)
+
+    if len(alice_arr) != length or len(bob_arr) != length:
+        raise ValueError("alice_bits, bob_bits, and basis must have the same length.")
 
     """Vectorize generation of random publication decision"""
     random_vals = np.random.uniform(0, 1, length)
 
     """Separate indices by basis"""
-    rect_indices = [index for index in range(length) if basis[index] == 0]
-    diag_indices = [index for index in range(length) if basis[index] == 1]
+    rect_indices = np.where(basis_arr == 0)[0]
+    diag_indices = np.where(basis_arr == 1)[0]
 
     """Determine which rectilinear and diagonal bits are published"""
-    all_published_indices = []
-    alice_rect_published = []
-    alice_diag_published = []
-    bob_rect_published = []
-    bob_diag_published = []
-
-    for index in range(length):
-        if index in rect_indices:
-            if random_vals[index] < rect_pub_prob:
-                alice_rect_published.append(alice_bits[index])
-                bob_rect_published.append(bob_bits[index])
-                all_published_indices.append(index)
-        elif index in diag_indices:
-            if random_vals[index] < diag_pub_prob:
-                alice_diag_published.append(alice_bits[index])
-                bob_diag_published.append(bob_bits[index])
-                all_published_indices.append(index)
-
+    rect_published = rect_indices[random_vals[rect_indices] < rect_pub_prob]
+    diag_published = diag_indices[random_vals[diag_indices] < diag_pub_prob]
 
     """Count errors and published bits for rectilinear and diagonal bases"""
-    rect_pub_len = len(alice_rect_published)
-    diag_pub_len = len(alice_diag_published)
+    rect_pub_len = len(rect_published)
+    diag_pub_len = len(diag_published)
 
     """Error calculations, with safe handling for division by zero"""
-    rect_error = np.sum(alice_rect_published != bob_rect_published) / rect_pub_len if rect_pub_len > 0 else 0.0
-    diag_error = np.sum(alice_diag_published != bob_diag_published) / diag_pub_len if diag_pub_len > 0 else 0.0
+    rect_error = (
+        float(np.sum(alice_arr[rect_published] != bob_arr[rect_published])) / rect_pub_len
+        if rect_pub_len > 0 else 0.0
+    )
+    diag_error = (
+        float(np.sum(alice_arr[diag_published] != bob_arr[diag_published])) / diag_pub_len
+        if diag_pub_len > 0 else 0.0
+    )
 
     """Now, given that measurements in the rectilinear basis were not necessarily with the same probability 
     as those in the diagonal basis, we need a more complicated formula for the 'average error estimate' 
@@ -115,32 +108,23 @@ def refined_average_error(rect_prob, rect_pub_prob, diag_pub_prob,
     p = rect_prob
     e1 = rect_error
     e2 = diag_error
-    e = (p ** 2 * e1 + (1 - p) ** 2 * e2) / (p ** 2 + (1 - p) ** 2) if (p ** 2 + (1 - p) ** 2) > 0 else 0.0
+    denom = p ** 2 + (1 - p) ** 2
+    e = float((p ** 2 * e1 + (1 - p) ** 2 * e2) / denom) if denom > 0 else 0.0
 
-    """Collect non-published bits for keys"""
-    unused_rect_indices = rect_indices[random_vals[rect_indices] >= rect_pub_prob]  # TODO: update the code to properly handle bits that weren't published, in their right order!
-    unused_diag_indices = diag_indices[random_vals[diag_indices] >= diag_pub_prob]
+    """Collect non-published bits for keys in their original order"""
+    published_mask = np.zeros(length, dtype=bool)
+    published_mask[rect_published] = True
+    published_mask[diag_published] = True
+    unused_indices = np.where(((basis_arr == 0) | (basis_arr == 1)) & ~published_mask)[0]
 
-    """To chyba będzie wygodniej zrobić już na słowniku, porównując oryginalny indeks bitu u Alicji/Boba
-    z indeksem danej bazy, a przez to prawdopodobieństwem publikacji."""
-    for index in range(length):
-        """Firstly let's check in which basis was the bit with current index measured:"""
-        basis_choice = basis[index]
-
-        """Secondly, let's verify the publication probability...?"""
-        if basis_choice == 0:
-            """This bit was measured in the rectilinear basis."""
-
-    alice_key.extend(alice_bits[unused_rect_indices])
-    bob_key.extend(bob_bits[unused_rect_indices])
-    alice_key.extend(alice_bits[unused_diag_indices])
-    bob_key.extend(bob_bits[unused_diag_indices])
+    alice_key = alice_arr[unused_indices].tolist()
+    bob_key = bob_arr[unused_indices].tolist()
 
     results = {
         'error estimator': e,
         'alice key': alice_key,
         'bob key': bob_key,
-        'number of published bits': rect_pub_len + diag_pub_len
+        'number of published bits': int(rect_pub_len + diag_pub_len)
     }
 
     return results
